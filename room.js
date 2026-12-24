@@ -3,7 +3,7 @@
   "use strict";
   const { BOSSES, MISSED } = typeof module !== "undefined" ? require("./tracker.js") : root.BossTracker;
 
-  const BROKER = "wss://broker.emqx.io:8084/mqtt";
+  const BROKER = "wss://broker.hivemq.com:8884/mqtt";
   const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ", CODE_LENGTH = 8;
   const MAX_PACKET = 4096, SILENCE = 45000;
 
