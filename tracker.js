@@ -3,37 +3,80 @@
 (function (root) {
   "use strict";
 
-  const SKILLS = [
-    { name: "反盾", period: 80, lasts: 15 },
-    { name: "變豬", period: 60, lasts: 0 },
-    { name: "鎖潛", period: 90, lasts: 60 },
-    { name: "活屍", period: 60, lasts: 10 },
-    { name: "傳送", period: 90, lasts: 0 },
-    { name: "米哈逸", period: 70, lasts: 10 },
+  // 欄位意思見 macro/skills.py 的 Boss
+  const BOSSES = [
+    {
+      name: "西格諾斯",
+      skills: [
+        { name: "反盾", period: 80, lasts: 15 },
+        { name: "變豬", period: 60, lasts: 0 },
+        { name: "鎖潛", period: 90, lasts: 60 },
+        { name: "活屍", period: 60, lasts: 10 },
+        { name: "傳送", period: 90, lasts: 0 },
+        { name: "米哈逸", period: 70, lasts: 10 },
+      ],
+      early: true,  // 團長倒下後反盾會提早
+      stop: ["反盾", "米哈逸"], watch: ["反盾", "變豬", "鎖潛", "傳送"], lockAt: 50,
+      gates: [[50, 3, "快到 50%，準備鎖潛活屍"], [10, 6, "快到 10%，小心回血"]],
+      room: "", waves: "", full: 0,
+    },
+    {
+      name: "凡雷恩",
+      skills: [
+        { name: "反盾", period: 70, lasts: 10 },
+        { name: "叫小怪", period: 90, lasts: 0 },
+        { name: "鎖潛", period: 90, lasts: 60 },
+        { name: "消技", period: 60, lasts: 0 },
+        { name: "小黑屋", period: 90, lasts: 0 },
+      ],
+      early: false,
+      stop: ["反盾"], watch: ["反盾", "鎖潛", "小黑屋"], lockAt: 45,
+      gates: [[60, 3, "快到 60%，停手等小怪"], [45, 3, "快到 45%，準備鎖潛"]],
+      room: "/vonleon", waves: "叫小怪", full: 7,
+    },
   ];
-  const HOLD = 10, LIT = 30, BURST = 30, MISSED = 15;
-  const HP_GATES = [[50, 3, "快到 50%，準備鎖潛活屍"], [10, 6, "快到 10%，小心回血"]];
-  const byName = new Map(SKILLS.map((s) => [s.name, s]));
+  const SELF_ONLY = ["傳送", "小黑屋"];  // 只看得到自己中的
+  const HOLD = 10, LIT = 30, AWAY = 3, BACK = 2, BURST = 30, MISSED = 15;
 
   class Tracker {
-    constructor() {
+    constructor(boss = BOSSES[0]) {
+      this.boss = boss;
+      this.byName = new Map(boss.skills.map((s) => [s.name, s]));
       this.cast = new Map();
       this.seen = new Map();
       this.warned = new Map();  // 已經提醒過的是哪一次施放
       this.gates = new Set();
       this.percent = null;
-      this.belowHalf = false;
+      this.locks = false;       // 打到過 lockAt，鎖潛才會出現
+      this.wave = 0;            // 小怪叫到第幾波
+      this.fullSaid = false;
+      this.visibleAt = this.backAt = -Infinity;
     }
 
-    mark(name, now) { this.cast.set(name, now); }
+    mark(name, now) {
+      if (name === this.boss.waves) {
+        const last = this.cast.get(name);
+        if (last === undefined) this.wave = 1;
+        else if (now > last + HOLD) {  // 中間沒看到的照間隔補上
+          this.wave += Math.max(1, Math.round((now - last) / this.byName.get(name).period));
+        }
+      }
+      this.cast.set(name, now);
+    }
 
-    // 這一格看到的招式（可能包含不計時的），回傳新施放的
-    feed(names, now) {
+    // 這一格看到的招式（可能包含不計時的），回傳新施放的。visible 是畫面上有沒有 boss 的血條
+    feed(names, now, visible = true) {
+      if (visible) {
+        if (now - this.visibleAt > AWAY) this.backAt = now;
+        this.visibleAt = now;
+      }
+      // 剛從別張地圖回來時，遊戲會把上一則舊通知亮著重播一次
+      const replay = !this.boss.early && now - this.backAt < BACK;
       const fresh = [];
       for (const name of names) {
-        if (!byName.has(name)) continue;
+        if (!this.byName.has(name)) continue;
         if (now - (this.seen.get(name) ?? -Infinity) > HOLD
-            && now - (this.cast.get(name) ?? -Infinity) > LIT) {
+            && now - (this.cast.get(name) ?? -Infinity) > (replay ? this.byName.get(name).period - HOLD : LIT)) {
           this.mark(name, now);
           fresh.push(name);
         }
@@ -46,7 +89,7 @@
       const out = {};
       for (const [name, cast] of this.cast) {
         const age = Math.floor((now - cast) * 10) / 10;  // 捨去，不然互傳會越推越早
-        if (age <= byName.get(name).period + MISSED) out[name] = age;
+        if (age <= this.byName.get(name).period + MISSED) out[name] = age;
       }
       return out;
     }
@@ -68,15 +111,15 @@
 
     // 還剩幾秒：沒看過是 null，過了時間停在 0
     left(name, now) {
-      return this.cast.has(name) ? Math.max(0, this.cast.get(name) + byName.get(name).period - now) : null;
+      return this.cast.has(name) ? Math.max(0, this.cast.get(name) + this.byName.get(name).period - now) : null;
     }
 
     activeLeft(name, now) {
-      return this.cast.has(name) ? Math.max(0, this.cast.get(name) + byName.get(name).lasts - now) : 0;
+      return this.cast.has(name) ? Math.max(0, this.cast.get(name) + this.byName.get(name).lasts - now) : 0;
     }
 
     due(lead, now) {
-      const names = SKILLS.map((s) => s.name).filter((n) => {
+      const names = this.boss.skills.map((s) => s.name).filter((n) => {
         const left = this.left(n, now);
         return left && left <= lead && this.warned.get(n) !== this.cast.get(n);
       });
@@ -86,17 +129,18 @@
 
     // 現在能不能打：{level: danger|warn|info|good, text}
     window(now) {
-      const reflect = ["反盾", "米哈逸"].filter((n) => this.activeLeft(n, now) > 0);
+      const reflect = this.boss.stop.filter((n) => this.activeLeft(n, now) > 0);
       if (reflect.length) {
         const seconds = Math.ceil(Math.max(...reflect.map((n) => this.activeLeft(n, now))));
         return { level: "danger", text: `${reflect.join("、")}中，停手 ${seconds} 秒` };
       }
-      const needed = this.belowHalf ? ["反盾", "變豬", "鎖潛"] : ["反盾", "變豬"];
-      const unknown = needed.filter((n) => !this.cast.has(n));
+      const { watch } = this.boss;
+      const unknown = watch.filter((n) => !this.cast.has(n) && !SELF_ONLY.includes(n)
+        && (n !== "鎖潛" || this.locks));
       if (unknown.length) return { level: "info", text: `等${unknown.join("、")}施放` };
 
-      const watched = ["反盾", "變豬", "鎖潛", "傳送"].filter((n) => this.cast.has(n)
-        && !(n === "傳送" && now - this.cast.get(n) > byName.get(n).period + MISSED));
+      const watched = watch.filter((n) => this.cast.has(n)
+        && !(SELF_ONLY.includes(n) && now - this.cast.get(n) > this.byName.get(n).period + MISSED));
       const due = watched.filter((n) => this.left(n, now) <= 0);
       if (due.length) {
         return { level: "warn", text: `隨時會${due.slice(0, 2).join("、")}${due.length > 2 ? "等" : ""}` };
@@ -106,14 +150,14 @@
       return { level: good ? "good" : "info", text: `${good ? "可爆發" : "可輸出"} ${Math.ceil(seconds)} 秒` };
     }
 
-    // 只能餵女皇的血量。快到關卡時回傳要說的話，每次跌近只說一次
+    // 只能餵 boss 的血量，不能餵團長的。快到關卡時回傳要說的話，每次跌近只說一次
     hpAlert(percent) {
       const previous = this.percent;
       this.percent = percent;
       if (previous === null || Math.abs(previous - percent) > 5) return null;
-      if (percent <= 50) this.belowHalf = true;
-      else if (percent > 90) this.belowHalf = false;
-      for (const [gate, lead, text] of HP_GATES) {
+      if (percent <= this.boss.lockAt) this.locks = true;
+      else if (percent > 90) { this.locks = false; this.wave = 0; }  // 重打一場
+      for (const [gate, lead, text] of this.boss.gates) {
         if (percent > gate + lead + 5) this.gates.delete(gate);
         else if (percent <= gate + lead && !this.gates.has(gate)) {
           this.gates.add(gate);
@@ -122,9 +166,16 @@
       }
       return null;
     }
+
+    // 小怪叫滿時回傳要說的話，只說一次
+    waveAlert() {
+      const full = this.boss.full > 0 && this.wave >= this.boss.full, said = this.fullSaid;
+      this.fullSaid = full;
+      return full && !said ? `小怪已叫 ${this.wave} 波，應該滿了` : null;
+    }
   }
 
-  const api = { SKILLS, MISSED, Tracker };
+  const api = { BOSSES, MISSED, Tracker };
   if (typeof module !== "undefined") module.exports = api;
   else root.BossTracker = api;
 })(typeof self !== "undefined" ? self : this);

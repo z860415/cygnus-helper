@@ -1,7 +1,7 @@
 // 房號同步的網頁端。封包格式與檢查規則跟 macro/room.py 相同。
 (function (root) {
   "use strict";
-  const { SKILLS, MISSED } = typeof module !== "undefined" ? require("./tracker.js") : root.BossTracker;
+  const { BOSSES, MISSED } = typeof module !== "undefined" ? require("./tracker.js") : root.BossTracker;
 
   const BROKER = "wss://broker.emqx.io:8084/mqtt";
   const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ", CODE_LENGTH = 8;
@@ -24,12 +24,12 @@
 
   const isNumber = (v, high) => typeof v === "number" && v >= 0 && v <= high;
 
-  function parse(text) {
+  function parse(text, boss = BOSSES[0]) {
     let data;
     try { data = JSON.parse(text); } catch { return null; }
     if (!data || typeof data !== "object" || typeof data.id !== "string") return null;
     const given = data.ages && typeof data.ages === "object" ? data.ages : {}, ages = {};
-    for (const s of SKILLS) if (isNumber(given[s.name], s.period + MISSED)) ages[s.name] = given[s.name];
+    for (const s of boss.skills) if (isNumber(given[s.name], s.period + MISSED)) ages[s.name] = given[s.name];
     return { id: data.id.slice(0, 16), ages, hp: isNumber(data.hp, 100) ? data.hp : null };
   }
 
@@ -67,10 +67,10 @@
 
   // snapshot() 回傳 {ages, hp} 或 null。tick() 要由外面每秒呼叫，因為背景分頁的計時器會變慢
   class Room {
-    constructor(code, { snapshot, onState, onStatus, broker = api.BROKER }) {
+    constructor(code, { snapshot, onState, onStatus, boss = BOSSES[0], broker = api.BROKER }) {
       this.id = [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
-      this.topic = `bossroom/v1/${code}`;
-      Object.assign(this, { snapshot, onState, onStatus, broker });
+      this.topic = `bossroom/v1/${code}${boss.room}`;
+      Object.assign(this, { snapshot, onState, onStatus, boss, broker });
       this.closed = false;
       this.delay = 1000;
       this.connect();
@@ -116,7 +116,7 @@
         this.onStatus(true);
       } else if (kind >> 4 === 3) {
         const skip = 2 + (body[0] << 8 | body[1]);
-        const state = parse(new TextDecoder().decode(body.subarray(skip)));
+        const state = parse(new TextDecoder().decode(body.subarray(skip)), this.boss);
         if (state && state.id !== this.id) this.onState(state);
       }
     }

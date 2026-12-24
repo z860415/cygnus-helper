@@ -55,21 +55,26 @@
     return s[Math.round((s.length - 1) * q)];
   };
 
-  // 找女皇的血條，回傳比例 {x, y, w, h}；找不到回 null。血量要夠多才有紅色可認
+  // 找 boss 的血條，回傳比例 {x, y, w, h}；找不到回 null。血量要夠多才有紅色可認
   function findBar(img) {
     const { width, height, data } = img;
     const fills = [];
     for (let y = 0; y < Math.floor(height * 0.22); y++) {
       fills.push(longestRun(closeGaps(rowMask(img, y, 0, width, isRed))));
     }
-    let best = 0;
-    fills.forEach((f, i) => { if (f[1] > fills[best][1]) best = i; });
-    if (!fills.length || fills[best][1] < width * 0.15) return null;
+    const longest = Math.max(0, ...fills.map((f) => f[1]));
+    if (longest < width * 0.15) return null;
 
+    // 紅色差不多長的幾列裡，挑空白段也最完整的：隊友名條常蓋住血條上半截
+    let best = 0, end = 0;
+    fills.forEach(([from, length], y) => {
+      if (length < longest * 0.98) return;
+      const track = closeGaps(rowMask(img, y, 0, width, (r, g, b) => isRed(r, g, b) || isEmpty(r, g, b)));
+      let to = from + length;
+      while (to < width && track[to]) to++;
+      if (to > end) { best = y; end = to; }
+    });
     const [start, fill] = fills[best];
-    const track = closeGaps(rowMask(img, best, 0, width, (r, g, b) => isRed(r, g, b) || isEmpty(r, g, b)));
-    let end = start + fill;
-    while (end < width && track[end]) end++;
 
     // 右端的外框要排除：取跟空白段同色、最長的那一段
     const px = (x) => { const p = (best * width + x) * 4; return [data[p], data[p + 1], data[p + 2]]; };
@@ -94,6 +99,10 @@
     return { x: start / width, y: first / height, w: (end - start) / width, h: (last + 1 - first) / height };
   }
 
+  // 單獨一格可能被特效蓋住而量歪，取最近幾次定位的中位數
+  const steady = (boxes) => Object.fromEntries(
+    ["x", "y", "w", "h"].map((k) => [k, percentile(boxes.map((b) => b[k]), 0.5)]));
+
   const toPixels = (r, img) => {
     const x0 = Math.round(r.x * img.width), y0 = Math.round(r.y * img.height);
     return [x0, y0, Math.min(img.width, Math.max(x0 + 1, Math.round((r.x + r.w) * img.width))),
@@ -115,26 +124,41 @@
     return 100 * median(lengths) / (x1 - x0);
   }
 
-  // 這條血是不是女皇的：女皇下面一直有「Boss通知」欄，團長沒有。
+  const isGold = (r, g, b) => r > 110 && g > r * 0.6 && r - b > 70;
+  const count = (img, y, x0, x1, test) =>
+    rowMask(img, y, Math.round(x0), Math.round(x1), test).reduce((a, b) => a + b, 0);
+
+  // 血條真正的上緣。小地圖常蓋住上半截，量到的會偏低，所以從金色「Boss通知」標籤往回推：
+  // 標籤固定在上緣下方 32 個單位（兩種字型、五場影片都在 31–34）。沒有標籤就用量到的
+  function barTop(img, bar) {
+    const [bx0, by0, bx1, by1] = toPixels(bar, img), unit = (bx1 - bx0) / 1156;
+    for (let y = by1; y < Math.min(img.height, by0 + 60 * unit); y++) {
+      if (count(img, y, bx0 + 14 * unit, bx0 + 106 * unit, isGold) >= 3) {
+        const top = y - 32 * unit;
+        return Math.abs(top - by0) > 6 * unit ? top : by0;  // 標籤邊緣會糊，差一點點就信量到的
+      }
+    }
+    return by0;
+  }
+
+  // 這條血是不是 boss 本人的：女皇、凡雷恩下面一直有「Boss通知」欄，團長沒有。
   // 金色標籤加上欄位下緣橫貫的灰線才算，只看金色會把場景裡的金色花紋當成標籤。
   // 標籤和文字的位置都用血條推算，單位是 1080p 全螢幕的像素（血條寬 1156）
   function isQueen(img, bar) {
-    const [bx0, by0, bx1, by1] = toPixels(bar, img);
+    const [bx0, , bx1] = toPixels(bar, img), by0 = barTop(img, bar);
     const unit = (bx1 - bx0) / 1156;
-    const gold = (r, g, b) => r > 110 && g > r * 0.6 && r - b > 70;
     const grey = (r, g, b) => Math.max(r, g, b) - Math.min(r, g, b) <= 30 && Math.min(r, g, b) >= 80;
     let goldRows = 0, line = 0;
-    for (let y = by1; y < Math.min(img.height, by0 + 72 * unit); y++) {
-      const count = (x0, x1, test) => rowMask(img, y, Math.round(x0), Math.round(x1), test).reduce((a, b) => a + b, 0);
-      if (count(bx0 + 14 * unit, bx0 + 106 * unit, gold) >= 3) goldRows++;
-      if (y > by0 + 50 * unit) line = Math.max(line, count(bx0, bx0 + 290 * unit, grey) / (290 * unit));
+    for (let y = Math.round(by0 + 26 * unit); y < Math.min(img.height, by0 + 72 * unit); y++) {
+      if (count(img, y, bx0 + 14 * unit, bx0 + 106 * unit, isGold) >= 3) goldRows++;
+      if (y > by0 + 50 * unit) line = Math.max(line, count(img, y, bx0, bx0 + 290 * unit, grey) / (290 * unit));
     }
-    return goldRows >= 10 * unit && line >= 0.6;
+    return goldRows >= 8 * unit && line >= 0.6;
   }
 
   // 血條重新出現時，遊戲會用暗灰色重播上一則舊通知。拿金色標籤的亮度當基準來分
   function isFresh(img, bar) {
-    const [bx0, by0, bx1] = toPixels(bar, img);
+    const [bx0, , bx1] = toPixels(bar, img), by0 = barTop(img, bar);
     const unit = (bx1 - bx0) / 1156;
     const gold = [], text = [];
     for (let y = Math.round(by0 + 35 * unit); y < Math.min(img.height, by0 + 56 * unit); y++) {
@@ -179,6 +203,7 @@
   // 遊戲的字是固定的，直接跟存好的字樣（glyphs.js）比對，不需要文字辨識引擎。
   // 一格是 1080p 的 2 個像素，畫面大小不同就跟著血條寬度縮放。
 
+  const DECOYS = ["龍捲風", "瞬移"];  // 不計時，但開頭跟別招像，要列出來才不會認錯
   const MIN_MATCH = 0.7;  // 實測正確的多在 0.9 以上，其他文字多在 0.5 以下
 
   function normalise(values) {
@@ -226,18 +251,18 @@
     return out;
   }
 
-  function noticeField(img, bar) {
-    const [bx0, by0, bx1] = toPixels(bar, img);
+  function noticeField(img, bar, dx = 0, dy = 0) {
+    const [bx0, , bx1] = toPixels(bar, img), by0 = barTop(img, bar);
     const cell = (bx1 - bx0) / 1156 * 2, w = 117, h = 19;
-    const x0 = bx0 + 57.5 * cell, y0 = by0 + 13 * cell;  // 字從血條左緣算起 123 像素
+    const x0 = bx0 + (57.5 + dx) * cell, y0 = by0 + (13 + dy) * cell;  // 字從血條左緣算起 123 像素
     return { data: strokes(sample(img, x0, y0, cell, w, h), w, h), w, h };
   }
 
-  function chatField(img, bar) {
+  function chatField(img, bar, dx = 0, dy = 0) {
     const [bx0, , bx1] = toPixels(bar, img);
-    const cell = (bx1 - bx0) / 1156 * 2, w = 130, h = Math.floor(img.height * 0.12 / cell);
-    const y0 = img.height * 0.86;
-    return { data: strokes(sample(img, 0, y0, cell, w, h), w, h), w, h };
+    const cell = (bx1 - bx0) / 1156 * 2, w = 130, h = Math.floor(img.height * 0.135 / cell);
+    const y0 = img.height * 0.845 + dy * cell;  // 訊息列兩行都要看，別的聊天會把技能訊息頂上去
+    return { data: strokes(sample(img, dx * cell, y0, cell, w, h), w, h), w, h };
   }
 
   // glyphs: [{name, where: "notice"|"chat", w, h, data}]，data 要先用 prepare 處理過
@@ -255,16 +280,23 @@
   // 這一格畫面看得到哪些招式的文字
   function readSkills(img, bar, glyphs) {
     const found = new Set();
+    // 血條差一個像素，格子就會錯開半格，分數掉兩成。有點像但不夠像時才多試半格，省時間
     const look = (where, field) => {
-      const hit = match(field, glyphs.filter((g) => g.where === where));
-      if (hit && hit.score >= MIN_MATCH && hit.name !== "龍捲風") found.add(hit.name);
+      const wanted = glyphs.filter((g) => g.where === where);
+      let hit = match(field(img, bar), wanted);
+      for (const [dx, dy] of [[0.5, 0], [0, 0.5], [0.5, 0.5]]) {
+        if (hit.score >= MIN_MATCH || hit.score < MIN_MATCH / 2) break;
+        const shifted = match(field(img, bar, dx, dy), wanted);
+        if (shifted.score > hit.score) hit = shifted;
+      }
+      if (hit.score >= MIN_MATCH && !DECOYS.includes(hit.name)) found.add(hit.name);
     };
-    if (isQueen(img, bar) && isFresh(img, bar)) look("notice", noticeField(img, bar));
-    look("chat", chatField(img, bar));
+    if (isQueen(img, bar) && isFresh(img, bar)) look("notice", noticeField);
+    look("chat", chatField);
     return [...found];
   }
 
-  const api = { findBar, readBar, isQueen, isFresh, readSkills, noticeField, chatField, match, normalise, prepare };
+  const api = { findBar, steady, readBar, isQueen, isFresh, readSkills, noticeField, chatField, match, normalise, prepare };
   if (typeof module !== "undefined") module.exports = api;
   else root.BossVision = api;
 })(typeof self !== "undefined" ? self : this);
